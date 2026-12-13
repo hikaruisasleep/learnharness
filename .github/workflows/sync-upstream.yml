@@ -1,0 +1,68 @@
+name: Sync upstream and release
+
+on:
+  schedule:
+    # Weekly on Sunday at 00:00 UTC
+    - cron: "0 0 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Merge upstream main
+    runs-on: ubuntu-24.04
+    outputs:
+      updated: ${{ steps.merge.outputs.updated }}
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch upstream and merge
+        id: merge
+        run: |
+          git remote add upstream https://github.com/amosblomqvist/learnharness.git
+          git fetch upstream main
+          AHEAD=$(git rev-list --count HEAD..upstream/main)
+          if [ "$AHEAD" -eq 0 ]; then
+            echo "Already up to date with upstream/main."
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Found $AHEAD new commit(s) on upstream/main. Merging..."
+          git merge --no-edit upstream/main
+          git push origin main
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+
+      - name: Create dated release tag
+        id: tag
+        if: steps.merge.outputs.updated == 'true'
+        run: |
+          VERSION=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("package.json","utf8")).version)')
+          STAMP=$(date -u +"%Y%m%d-%H%M%S")
+          TAG="v${VERSION}-${STAMP}"
+          git tag "$TAG"
+          git push origin "$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: sync
+    if: needs.sync.outputs.updated == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.sync.outputs.tag }}
+    secrets: inherit

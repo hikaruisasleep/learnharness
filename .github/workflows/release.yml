@@ -6,6 +6,12 @@ on:
   # Manual runs are artifact-only, unsigned, and NEVER create a release.
   # Use this for the first Windows/Linux dress rehearsal without secrets.
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to build and publish"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -32,12 +38,15 @@ jobs:
       - run: npm ci
       - run: npm run plugins:setup
       - name: Tag must match package.json
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'workflow_call'
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           node --input-type=module -e '
             import fs from "node:fs";
             const {version} = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            if (process.env.GITHUB_REF_NAME !== `v${version}`) {
+            const tag = process.env.RELEASE_TAG;
+            if (tag !== `v${version}` && !tag.startsWith(`v${version}-`)) {
               console.error("Release tag must equal v" + version);
               process.exit(1);
             }
