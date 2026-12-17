@@ -169,11 +169,11 @@ test("native session resume requires a durable, exact synchronized projection an
 		const reference = commitLiveAcpSession(chatId, saved);
 		assert.ok(reference);
 		assert.equal(reference.messageCount, 2);
-		assert.match(reference.fingerprint, /^v3:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/);
+		assert.match(reference.fingerprint, /^v5:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/);
 		const [, promptHash, toolsHash] = reference.fingerprint.split(":");
 		const messages = toLlmMessages(saved).map(message => { if (message.role !== "assistant") return message; const { usage: _usage, ...rest } = message; return rest; });
-		const encoded = JSON.stringify({ version: 3, chatId, sessionId: reference.sessionId, cwd: fixture.observed.find(request => request.method === "session/new")!.params!.cwd, model: model.id, thinking: "off", promptHash, toolsHash, messageCount: saved.length, messages }, (_key, entry) => entry && typeof entry === "object" && !Array.isArray(entry) ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry);
-		assert.equal(reference.fingerprint, `v3:${promptHash}:${toolsHash}:${createHash("sha256").update(encoded).digest("hex")}`, "ordinary v3 binding bytes are unchanged by annotated v4 support");
+		const encoded = JSON.stringify({ version: 5, chatId, sessionId: reference.sessionId, cwd: fixture.observed.find(request => request.method === "session/new")!.params!.cwd, model: model.id, promptHash, toolsHash, messageCount: saved.length, messages }, (_key, entry) => entry && typeof entry === "object" && !Array.isArray(entry) ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry);
+		assert.equal(reference.fingerprint, `v5:${promptHash}:${toolsHash}:${createHash("sha256").update(encoded).digest("hex")}`, "ordinary v5 binding bytes are unchanged by annotated v6 support");
 		const assistant = saved.at(-1) as { cliContextUsed?: number; cliContextWindow?: number };
 		assert.equal(assistant.cliContextUsed, 120);
 		assert.equal(assistant.cliContextWindow, 1000);
@@ -207,16 +207,30 @@ test("native session resume requires a durable, exact synchronized projection an
 			{ chatId: `${chatId}-other`, resume: thirdRef, messages: [...thirdSaved, user("different chat")] },
 			{ chatId, resume: { ...thirdRef, sessionId: "wrong-session" }, messages: [...thirdSaved, user("wrong session")] },
 			{ chatId, resume: thirdRef, messages: [...thirdSaved, user("remove append")], systemPrompt: "" },
-			{ chatId, resume: { ...thirdRef, fingerprint: thirdRef.fingerprint.replace(/^v3:[a-f0-9]{64}/, `v3:${"a".repeat(64)}`) }, messages: [...thirdSaved, user("tampered config digest")] },
+			{ chatId, resume: { ...thirdRef, fingerprint: thirdRef.fingerprint.replace(/^v5:[a-f0-9]{64}/, `v5:${"a".repeat(64)}`) }, messages: [...thirdSaved, user("tampered config digest")] },
 			{ chatId, resume: thirdRef, messages: [...savedWithIds, compact, user("post compaction")] },
 			{ chatId, resume: undefined, messages: [...thirdSaved, user("retry without reference")] },
 		];
-		for (const selection of [{ model, thinkingLevel: "low" as const }, { model: modelFromAntigravityOffer({ id: "different-model", name: "Other" }), thinkingLevel: "off" as const }]) {
+		// Changing model invalidates and refuses without spawning; changing only
+		// thinkingLevel with the same model resumes cleanly.
+		{
 			let invalidated = false;
-			const changed = createAcpFrontendAgent(new Agent({ initialState: { ...selection, systemPrompt: "New teacher instructions", messages: [...thirdSaved, user("other selection")] }, streamFn: rejectAntigravityStream }), { chatId, runAcp: fixture.run, resume: thirdRef, invalidateResume: () => { invalidated = true; } });
-			await changed.continue();
+			const changedModel = createAcpFrontendAgent(new Agent({ initialState: { model: modelFromAntigravityOffer({ id: "different-model", name: "Other" }), thinkingLevel: "off" as const, systemPrompt: "New teacher instructions", messages: [...thirdSaved, user("other selection")] }, streamFn: rejectAntigravityStream }), { chatId, runAcp: fixture.run, resume: thirdRef, invalidateResume: () => { invalidated = true; } });
+			await changedModel.continue();
 			assert.equal(invalidated, true);
 			assert.equal(fixture.processes(), 3);
+		}
+		{
+			let invalidated = false;
+			const changedEffort = createAcpFrontendAgent(new Agent({ initialState: { model, thinkingLevel: "low" as const, systemPrompt: "New teacher instructions", messages: [...thirdSaved, user("changed effort")] }, streamFn: rejectAntigravityStream }), { chatId, runAcp: fixture.run, resume: thirdRef, invalidateResume: () => { invalidated = true; } });
+			await changedEffort.continue();
+			assert.equal(invalidated, true);
+			assert.equal(fixture.processes(), 4);
+			const last = changedEffort.state.messages.at(-1);
+			assert.ok(last?.role === "assistant" && last.stopReason === "stop");
+			const effortRef = commitLiveAcpSession(chatId, transcript(changedEffort.state.messages));
+			assert.ok(effortRef);
+			await closeLiveAcpSession(chatId);
 		}
 		for (const item of cases) {
 			let invalidated = false;
@@ -225,7 +239,7 @@ test("native session resume requires a durable, exact synchronized projection an
 			assert.equal(invalidated, item.resume !== undefined);
 			const last = rejected.state.messages.at(-1);
 			assert.ok(last?.role === "assistant" && last.stopReason === "error");
-			assert.equal(fixture.processes(), 3, "unverified history must never be replayed or resumed");
+			assert.equal(fixture.processes(), 4, "unverified history must never be replayed or resumed");
 		}
 	} finally { await closeLiveAcpSession(chatId); }
 });
@@ -246,13 +260,21 @@ test("stable durable owner resumes across new runtime map scope without sharing 
 		assert.ok(reference);
 		const authority = { owner, reference, messages: saved, modelId: model.id, thinkingLevel: "off" as const };
 		assert.equal(verifyAcpResumePrefix(authority), true);
+		assert.equal(verifyAcpResumePrefix({ ...authority, thinkingLevel: "low" as const }), true);
 		for (const changed of [
-			{ owner: "wrong-owner" }, { modelId: "wrong-model" }, { thinkingLevel: "low" as const },
+			{ owner: "wrong-owner" }, { modelId: "wrong-model" },
 			{ reference: undefined }, { reference: { ...reference, fingerprint: "a".repeat(64) } },
 			{ reference: { ...reference, sessionId: "different-session" } },
 			{ messages: [...saved, user("unsynchronized append")] }, { messages: saved.slice(1) },
 			{ messages: [user("changed learner input"), ...saved.slice(1)] },
 		]) assert.equal(verifyAcpResumePrefix({ ...authority, ...changed }), false);
+		// Legacy v3 fingerprints still verify across thinking levels while rejecting a wrong modelId.
+		const [, promptHash, toolsHash] = reference.fingerprint.split(":");
+		const v3Messages = toLlmMessages(saved).map(message => { if (message.role !== "assistant") return message; const { usage: _usage, ...rest } = message; return rest; });
+		const v3Encoded = JSON.stringify({ version: 3, chatId: owner, sessionId: reference.sessionId, cwd: fixture.workdirs[0], model: model.id, thinking: "off", promptHash, toolsHash, messageCount: saved.length, messages: v3Messages }, (_key, entry) => entry && typeof entry === "object" && !Array.isArray(entry) ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry);
+		const legacyV3Ref = { ...reference, fingerprint: `v3:${promptHash}:${toolsHash}:${createHash("sha256").update(v3Encoded).digest("hex")}` };
+		assert.equal(verifyAcpResumePrefix({ ...authority, reference: legacyV3Ref, thinkingLevel: "high" }), true);
+		assert.equal(verifyAcpResumePrefix({ ...authority, reference: legacyV3Ref, modelId: "wrong-model" }), false);
 		await closeLiveAcpSession(firstScope);
 		const wrong = agent({ chatId: secondScope, resumeOwner: "plugin:other-namespace:record", runAcp: fixture.run, resume: reference, invalidateResume() {} }, [...saved, user("two")]);
 		await wrong.continue();
@@ -320,7 +342,7 @@ test("legacy v2 resume accepts exactly its old config, never a phase change", { 
 		await same.continue();
 		assert.deepEqual(prompts(fixture).at(-1)?.params?.prompt, [{ type: "text", text: "two" }]);
 		const updated = commitLiveAcpSession(chatId, same.state.messages);
-		assert.match(updated?.fingerprint ?? "", /^v3:/);
+		assert.match(updated?.fingerprint ?? "", /^v5:/);
 	} finally { await closeLiveAcpSession(chatId); }
 });
 

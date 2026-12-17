@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { JetBrains_Mono, Source_Sans_3 } from "next/font/google";
+import localFont from "next/font/local";
 import { connection } from "next/server";
 import "katex/dist/katex.min.css";
 import "./globals.css";
@@ -13,8 +13,20 @@ import { readThemeBoot } from "@/src/server";
 
 // Chrome = JetBrains Mono, teaching prose = Source Sans 3, titles = CMU
 // Serif (the bundled lh-cmu @font-face in globals.css — no CDN).
-const ui = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains" });
-const prose = Source_Sans_3({ subsets: ["latin"], variable: "--font-sans3" });
+const ui = localFont({
+	src: "./fonts/jetbrains-mono-latin.woff2",
+	weight: "100 800",
+	style: "normal",
+	display: "swap",
+	variable: "--font-jetbrains",
+});
+const prose = localFont({
+	src: "./fonts/source-sans-3-latin.woff2",
+	weight: "200 900",
+	style: "normal",
+	display: "swap",
+	variable: "--font-sans3",
+});
 
 export const metadata: Metadata = {
 	title: "Learning Harness",

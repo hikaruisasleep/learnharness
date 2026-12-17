@@ -39,13 +39,13 @@ test("native resume metadata is local-only, does not announce activity, survives
 test("versioned native config fingerprint retains the same three-field record", () => {
 	const chat = chatStore.createChat("Config update");
 	chatStore.saveMessages(chat.id, [userMessage("m1", "First input")]);
-	for (const version of [3, 4]) {
+	for (const version of [3, 4, 5, 6]) {
 		const versioned = { ...reference, fingerprint: `v${version}:${"a".repeat(64)}:${"b".repeat(64)}:${"c".repeat(64)}` };
 		chatStore.saveAntigravityResume(chat.id, versioned);
 		assert.deepEqual(chatStore.getChat(chat.id)?.antigravityResume, versioned);
 		assert.throws(() => chatStore.saveAntigravityResume(chat.id, { ...reference, fingerprint: `v${version}:${"a".repeat(64)}` }), /Invalid Antigravity resume/);
 	}
-	assert.throws(() => chatStore.saveAntigravityResume(chat.id, { ...reference, fingerprint: `v5:${"a".repeat(64)}:${"b".repeat(64)}:${"c".repeat(64)}` }), /Invalid Antigravity resume/);
+	assert.throws(() => chatStore.saveAntigravityResume(chat.id, { ...reference, fingerprint: `v7:${"a".repeat(64)}:${"b".repeat(64)}:${"c".repeat(64)}` }), /Invalid Antigravity resume/);
 });
 
 test("parent chat settings or compaction atomically retire private side-thread references", () => {
@@ -57,12 +57,18 @@ test("parent chat settings or compaction atomically retire private side-thread r
 		messages: [{ id: "q1", role: "user", text: "Side question", at: chat.createdAt }],
 	};
 	chatStore.updateSideChats(chat.id, () => [thread]);
+	chatStore.saveSettings(chat.id, { model: { provider: "other", id: "model" } });
 	chatStore.saveSideAntigravityResume(chat.id, thread, undefined, reference);
 	chatStore.saveMessages(chat.id, [input, userMessage("m2", "Ordinary append")]);
 	assert.deepEqual(chatStore.getSideAntigravityResume(chat.id, thread.id), reference);
-	chatStore.saveSettings(chat.id, { model: { provider: "other", id: "model" } });
+	chatStore.saveSettings(chat.id, { model: { provider: "other", id: "model" }, thinkingLevel: "low" });
+	assert.deepEqual(chatStore.getSideAntigravityResume(chat.id, thread.id), reference);
+	chatStore.saveSettings(chat.id, { model: { provider: "other", id: "model" }, thinkingLevel: "high" });
+	assert.deepEqual(chatStore.getSideAntigravityResume(chat.id, thread.id), reference, "effort-only change preserves side resume");
+	chatStore.saveSettings(chat.id, { model: { provider: "different", id: "model" } });
 	assert.equal(chatStore.getSideAntigravityResume(chat.id, thread.id), undefined);
 	assert.deepEqual(chatStore.getChat(chat.id)?.sideChats, [thread]);
+	chatStore.saveSettings(chat.id, { model: { provider: "other", id: "model" } });
 	chatStore.saveSideAntigravityResume(chat.id, thread, undefined, reference);
 	chatStore.saveMessages(chat.id, [...chatStore.getChat(chat.id)!.messages, { id: "compact", role: "custom", customType: "compaction", content: "Summary", timestamp: 2 }] as LhMessage[]);
 	assert.equal(chatStore.getSideAntigravityResume(chat.id, thread.id), undefined);
@@ -73,14 +79,21 @@ test("resume reference invalidates on prefix edits, compaction, settings changes
 	const chat = chatStore.createChat("Other lesson");
 	const input = userMessage("m1", "First input");
 	chatStore.saveMessages(chat.id, [input]);
+	chatStore.saveSettings(chat.id, { model: { provider: "other", id: "model" } });
 	chatStore.saveAntigravityResume(chat.id, reference);
 	chatStore.saveMessages(chat.id, [userMessage("m1", "Edited input")]);
 	assert.equal(chatStore.getChat(chat.id)!.antigravityResume, undefined, "same ID is not the same prefix");
+	chatStore.saveSettings(chat.id, { model: { provider: "other", id: "model" } });
 	chatStore.saveAntigravityResume(chat.id, reference);
 	chatStore.saveMessages(chat.id, [...chatStore.getChat(chat.id)!.messages, { id: "compact", role: "custom", customType: "compaction", content: "Summary", timestamp: 2 }] as LhMessage[]);
 	assert.equal(chatStore.getChat(chat.id)!.antigravityResume, undefined);
-	chatStore.saveAntigravityResume(chat.id, reference);
 	chatStore.saveSettings(chat.id, { model: { provider: "other", id: "model" } });
+	chatStore.saveAntigravityResume(chat.id, reference);
+	chatStore.saveSettings(chat.id, { model: { provider: "other", id: "model" }, thinkingLevel: "low" });
+	assert.deepEqual(chatStore.getChat(chat.id)!.antigravityResume, reference);
+	chatStore.saveSettings(chat.id, { model: { provider: "other", id: "model" }, thinkingLevel: "high" });
+	assert.deepEqual(chatStore.getChat(chat.id)!.antigravityResume, reference, "effort-only change preserves main resume");
+	chatStore.saveSettings(chat.id, { model: { provider: "different", id: "model" } });
 	assert.equal(chatStore.getChat(chat.id)!.antigravityResume, undefined);
 	assert.throws(() => chatStore.saveAntigravityResume(chat.id, { ...reference, messageCount: 999 }), /Invalid Antigravity resume/);
 	const file = join(PATHS.chats, `${chat.id}.json`);
@@ -89,6 +102,7 @@ test("resume reference invalidates on prefix edits, compaction, settings changes
 	writeFileSync(file, JSON.stringify(malformed));
 	assert.equal(chatStore.getChat(chat.id)!.antigravityResume, undefined);
 	assert.equal(chatStore.getChat(chat.id)!.messages.length, 2, "a bad local cache cannot hide learning history");
+	chatStore.saveSettings(chat.id, { model: { provider: "other", id: "model" } });
 	chatStore.saveAntigravityResume(chat.id, reference);
 	assert(chatStore.deleteChat(chat.id));
 	assert.equal(chatStore.getChat(chat.id), null);

@@ -150,7 +150,7 @@ for (const graded of [false, true]) test(`actual host cold ${graded ? "graded Co
 		assert(pending, JSON.stringify(posed));
 		assert.equal(pending.requiresGrading === true, graded);
 		assert(posed.antigravityResume, "real native host published annotated authority");
-		assert.match(posed.antigravityResume.fingerprint, /^v4:/);
+		assert.match(posed.antigravityResume.fingerprint, /^v6:/);
 		assert(verifyAcpResumePrefix({ owner: id, reference: posed.antigravityResume, messages: posed.messages, modelId: "fixture-model", thinkingLevel: "off" }));
 		assert.equal(posed.messages.filter(message => message.role === "toolResult" && message.toolName === pending.occurrence.toolName).length, 0, "no private ACK in canonical history");
 		if (graded) {
@@ -197,7 +197,7 @@ for (const graded of [false, true]) test(`actual host cold ${graded ? "graded Co
 		assert.equal(answer.thinking, input.thinking);
 		assert.deepEqual(answer.grading, graded ? { result: gradeObservation } : undefined);
 		assert.equal(pluginQuestionCallsOf(after.messages).length, 0);
-		assert.match(after.antigravityResume?.fingerprint ?? "", /^v4:/);
+		assert.match(after.antigravityResume?.fingerprint ?? "", /^v6:/);
 		const prompt = resumedPrompt(before);
 		assert.equal(prompt, `[Tool result for ${pending.occurrence.toolName}]:\n${JSON.stringify(answer)}\n`, "native continuation carries exactly the bound host answer");
 		assert.doesNotMatch(prompt, /Start coding|Start community|PRIVATE-COMMITTED-SOLUTION|PRIVATE-TEST-RECIPE|PRIVATE-PROBE-REFERENCE|Question posed/);
@@ -246,7 +246,7 @@ test("cold annotated resume advances from a first answer to a distinct second po
 		const prompt = resumedPrompt(beforeSecond);
 		assert.equal(prompt, `[Tool result for community_question]:\n${JSON.stringify(answer)}\n`);
 		assert.doesNotMatch(prompt, /FIRST-OF-TWO-ANSWER|Start community|PRIVATE-PROBE-REFERENCE|PRIVATE-SECOND-REFERENCE|Question posed/);
-		assert.match(final.antigravityResume?.fingerprint ?? "", /^v4:/);
+		assert.match(final.antigravityResume?.fingerprint ?? "", /^v6:/);
 	} finally { await closeLiveAcpSession(id); }
 });
 
@@ -284,7 +284,7 @@ for (const reason of ["dismissed", "incompatible"] as const) test(`actual host n
 		assert.match(prompt, /New task after dismissal/);
 		assert.doesNotMatch(prompt, /Start community|PRIVATE-PROBE-REFERENCE|Question posed/);
 		assert.equal(grades.length, beforeGrade);
-		assert.match(chatStore.getChat(id)!.antigravityResume?.fingerprint ?? "", /^v4:/);
+		assert.match(chatStore.getChat(id)!.antigravityResume?.fingerprint ?? "", /^v6:/);
 	} finally {
 		await closeLiveAcpSession(id);
 		if (reason === "incompatible") {

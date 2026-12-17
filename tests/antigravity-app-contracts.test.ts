@@ -129,7 +129,7 @@ test("native teacher binds plugin question occurrence ledger before execution, c
 		// persistTurn may append this UI-only marker after the final pose.
 		canonical.push(newPlanBlockMessage("fixture-plan-init", {}));
 		const reference = commitLiveAcpSession(chatId, canonical);
-		assert(reference?.fingerprint.startsWith("v4:"), "only the actual ledger ACK is omitted from the synchronized prefix");
+		assert(reference?.fingerprint.startsWith("v6:"), "only the actual ledger ACK is omitted from the synchronized prefix");
 		const verify = (messages: LhMessage[], owner = chatId, ref = reference) => verifyAcpResumePrefix({ owner, reference: ref, messages, modelId: engine.model.id, thinkingLevel: engine.level });
 		assert(verify(canonical));
 		assert(!verify(canonical, "another-chat"));
@@ -184,7 +184,7 @@ test("native teacher binds plugin question occurrence ledger before execution, c
 		const terminal = nextCanonical.at(-1);
 		assert(terminal?.role === "assistant" && terminal.stopReason === "stop");
 		const nextRef = commitLiveAcpSession(chatId, nextCanonical);
-		assert(nextRef?.fingerprint.startsWith("v4:"));
+		assert(nextRef?.fingerprint.startsWith("v6:"));
 		assert(verify(nextCanonical, chatId, nextRef));
 		const edited = structuredClone(nextCanonical);
 		const editedAnswer = edited.find(message => message.id === answer.id)!;

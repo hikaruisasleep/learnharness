@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { lstat, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -193,29 +193,52 @@ function resumeScratchCwd(owner: string): string {
 	const scratchId = createHash("sha256").update(JSON.stringify([PATHS.data, owner])).digest("hex");
 	return join(tmpdir(), `lh-agy-acp-${scratchId}`);
 }
-function resumeBinding(chatId: string, sessionId: string, config: Pick<ResumeConfig, "cwd" | "modelId" | "thinkingLevel">, messages: readonly AgentMessage[], promptHash: string, toolsHash: string, annotations: readonly unknown[]): string {
-	return hash({ version: annotations.length ? 4 : 3, chatId, sessionId, cwd: config.cwd, model: config.modelId, thinking: config.thinkingLevel, promptHash, toolsHash, messageCount: canonicalMessages(messages).length, messages: nativeProjection(messages), ...(annotations.length ? { annotations } : {}) });
+async function ensureScratchDir(dir: string): Promise<void> {
+	try {
+		await mkdir(dir, { mode: 0o700 });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
+		const st = await lstat(dir);
+		if (!st.isDirectory() || st.isSymbolicLink()) throw error;
+	}
+}
+const LEGACY_THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+function resumeBinding(chatId: string, sessionId: string, config: Pick<ResumeConfig, "cwd" | "modelId">, messages: readonly AgentMessage[], promptHash: string, toolsHash: string, annotations: readonly unknown[]): string {
+	return hash({ version: annotations.length ? 6 : 5, chatId, sessionId, cwd: config.cwd, model: config.modelId, promptHash, toolsHash, messageCount: canonicalMessages(messages).length, messages: nativeProjection(messages), ...(annotations.length ? { annotations } : {}) });
+}
+function legacyV34Binding(chatId: string, sessionId: string, config: Pick<ResumeConfig, "cwd" | "modelId">, thinking: ThinkingLevel, messages: readonly AgentMessage[], promptHash: string, toolsHash: string, annotations: readonly unknown[]): string {
+	return hash({ version: annotations.length ? 4 : 3, chatId, sessionId, cwd: config.cwd, model: config.modelId, thinking, promptHash, toolsHash, messageCount: canonicalMessages(messages).length, messages: nativeProjection(messages), ...(annotations.length ? { annotations } : {}) });
+}
+function matchesVersionedBinding(version: string, digest: string, chatId: string, sessionId: string, config: Pick<ResumeConfig, "cwd" | "modelId" | "thinkingLevel">, messages: readonly AgentMessage[], promptHash: string, toolsHash: string, annotations: readonly unknown[]): boolean {
+	if (version === (annotations.length ? "6" : "5")) {
+		return resumeBinding(chatId, sessionId, config, messages, promptHash, toolsHash, annotations) === digest;
+	}
+	if (version === (annotations.length ? "4" : "3")) {
+		if (legacyV34Binding(chatId, sessionId, config, config.thinkingLevel, messages, promptHash, toolsHash, annotations) === digest) return true;
+		return LEGACY_THINKING_LEVELS.some(level => level !== config.thinkingLevel && legacyV34Binding(chatId, sessionId, config, level, messages, promptHash, toolsHash, annotations) === digest);
+	}
+	return false;
 }
 function projectionFingerprint(chatId: string, sessionId: string, config: ResumeConfig, messages: readonly AgentMessage[]): string {
 	const promptHash = hash(config.systemPrompt), toolsHash = hash(config.toolSignature);
 	const annotations = annotatedBindings(messages);
-	return `v${annotations.length ? 4 : 3}:${promptHash}:${toolsHash}:${resumeBinding(chatId, sessionId, config, messages, promptHash, toolsHash, annotations)}`;
+	return `v${annotations.length ? 6 : 5}:${promptHash}:${toolsHash}:${resumeBinding(chatId, sessionId, config, messages, promptHash, toolsHash, annotations)}`;
 }
 function fingerprintMatches(chatId: string, ref: AntigravityResumeReference, config: ResumeConfig, prefix: readonly AgentMessage[]): boolean {
 	let annotations: unknown[];
 	try { annotations = annotatedBindings(prefix); } catch { return false; }
 	if (/^[a-f0-9]{64}$/.test(ref.fingerprint)) return !annotations.length && legacyFingerprint(chatId, ref.sessionId, config, prefix) === ref.fingerprint;
-	const match = /^v([34]):([a-f0-9]{64}):([a-f0-9]{64}):([a-f0-9]{64})$/.exec(ref.fingerprint);
+	const match = /^v([3-6]):([a-f0-9]{64}):([a-f0-9]{64}):([a-f0-9]{64})$/.exec(ref.fingerprint);
 	// The old append and registry digests are themselves bound into the
-	// verified projection. ACP permits changing these on native resume, but
-	// cwd, model, effort, chat identity and synchronized history stay fixed.
+	// verified projection. ACP permits changing these and effort on native
+	// resume, while cwd, model, chat identity and synchronized history stay fixed.
 	// An absent append is not a documented way to clear previously stored
 	// native system instructions. Only a supplied/new nonempty append may
 	// change the old prompt digest.
-	return !!match && match[1] === (annotations.length ? "4" : "3") && (config.systemPrompt.length > 0 || match[2] === hash(config.systemPrompt)) && resumeBinding(chatId, ref.sessionId, config, prefix, match[2]!, match[3]!, annotations) === match[4];
+	return !!match && (config.systemPrompt.length > 0 || match[2] === hash(config.systemPrompt)) && matchesVersionedBinding(match[1]!, match[4]!, chatId, ref.sessionId, config, prefix, match[2]!, match[3]!, annotations);
 }
 
-/** Pure host admission/read guard for a durably synchronized v3/v4 prefix.
+/** Pure host admission/read guard for a durably synchronized v3–v6 prefix.
  * Legacy v2 additionally needs the exact prior prompt/registry and is not
  * usable as standalone authority at a settled-pose read boundary. */
 export function verifyAcpResumePrefix(input: {
@@ -230,8 +253,8 @@ export function verifyAcpResumePrefix(input: {
 		const canonical = canonicalMessages(messages);
 		if (!owner || !validAntigravityResume(reference, canonical.length) || reference.messageCount !== canonical.length) return false;
 		const annotations = annotatedBindings(canonical);
-		const match = /^v([34]):([a-f0-9]{64}):([a-f0-9]{64}):([a-f0-9]{64})$/.exec(reference.fingerprint);
-		return !!match && match[1] === (annotations.length ? "4" : "3") && resumeBinding(owner, reference.sessionId, { cwd: resumeScratchCwd(owner), modelId, thinkingLevel }, canonical, match[2]!, match[3]!, annotations) === match[4];
+		const match = /^v([3-6]):([a-f0-9]{64}):([a-f0-9]{64}):([a-f0-9]{64})$/.exec(reference.fingerprint);
+		return !!match && matchesVersionedBinding(match[1]!, match[4]!, owner, reference.sessionId, { cwd: resumeScratchCwd(owner), modelId, thinkingLevel }, canonical, match[2]!, match[3]!, annotations);
 	} catch { return false; }
 }
 
@@ -629,9 +652,8 @@ export function createAcpFrontendAgent(base: Agent, onUsageOrOpts?: ((usage: Ass
 			const annotatedNames = (opts.annotatedQuestionToolNames ?? []).filter(name => tools.some(tool => tool.name === name) && !(QUESTION_TOOLS as readonly string[]).includes(name) && !externalNames.includes(name));
 			const toolSignature = JSON.stringify(tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters, outputSchema: t.outputSchema })));
 			const systemPrompt = state.systemPrompt;
-			// The native session's workspace is stable across resumes but never
-			// reused from disk: an existing directory (including a symlink or
-			// crash remnant) causes exclusive mkdir to fail closed.
+			// The native session's workspace is stable across resumes. Reuse an
+			// existing real directory, but fail closed on symlinks or non-directories.
 			const tempDir = resumeScratchCwd(resumeOwner ?? randomUUID());
 			const config = { modelId: model.id, thinkingLevel: level, systemPrompt, toolSignature, cwd: tempDir };
 			const canonical = canonicalMessages(state.messages);
@@ -658,7 +680,7 @@ export function createAcpFrontendAgent(base: Agent, onUsageOrOpts?: ((usage: Ass
 			}
 			{
 				if (chatId && (await retiringSessions.get(chatId) === false || liveChatSessions.has(chatId))) throw new Error("The previous Antigravity process did not stop; its session cannot be safely resumed");
-				await mkdir(tempDir, { mode: 0o700 });
+				await ensureScratchDir(tempDir);
 				let client: AcpClient | undefined;
 				let mcp: DirectMcpServer | null = null;
 				let cleanPromise: Promise<boolean> | undefined;

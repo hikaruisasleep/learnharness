@@ -233,7 +233,9 @@ function saveSettings(id: string, settings: ChatSettings): void {
 	// Like saveTree: a settings tweak is not conversation activity, so it
 	// deliberately does NOT bump updatedAt (sidebar order must not churn).
 	const hasSideResume = record.sideChats?.some(thread => thread.antigravityResume) ?? false;
-	if (JSON.stringify(record.settings) !== JSON.stringify(settings)) {
+	const modelChanged = record.settings?.model?.provider !== settings.model?.provider
+		|| record.settings?.model?.id !== settings.model?.id;
+	if (modelChanged) {
 		delete record.antigravityResume;
 		for (const thread of record.sideChats ?? []) delete thread.antigravityResume;
 	}

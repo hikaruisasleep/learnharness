@@ -84,8 +84,7 @@ test("managed native snapshots prove current stored owner, exact prefix, pending
 		assert.deepEqual(cold.pending, waiting.pending);
 		assert.deepEqual(cold.messages, waiting.messages);
 		setAntigravityModels([{ ...model, reasoning: true, thinkingLevelMap: { high: "high" } }]);
-		assert.match(service.get(id).error ?? "", /no synchronized reference/, "requested high now actually resolves to high rather than the original clamped off");
-		await assert.rejects(service.answer(id, pending.toolCallId, "Answer", { requestId: "wrong-effort" }), /no synchronized reference/);
+		assert.equal(service.get(id).error, undefined, "requested high now resolves to high across resumes without invalidating the session");
 		setAntigravityModels([model]);
 		assert.deepEqual(service.get(id), waiting);
 		assert.deepEqual({ writes, engines, spawns }, readsBaseline, "snapshots and known refusal do not mutate or probe");

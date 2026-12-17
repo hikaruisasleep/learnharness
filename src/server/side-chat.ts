@@ -104,7 +104,7 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 	function selectionStillCurrent(record: ChatRecord, engine: SideEngine): boolean {
 		if (!deps.cachedEngineFor) return true; // injected transport's own selection gate
 		const selected = deps.cachedEngineFor(record);
-		return !!selected && selected !== "metadata-unavailable" && selected.model.provider === ANTIGRAVITY_PROVIDER && selected.model.id === engine.model.id && selected.level === engine.level;
+		return !!selected && selected !== "metadata-unavailable" && selected.model.provider === ANTIGRAVITY_PROVIDER && selected.model.id === engine.model.id;
 	}
 	function markNativeSideUnsynchronized(chatId: string, thread: SideChatThread, answerId: string): SideChatThread {
 		const unavailable = { ...thread, messages: thread.messages.map(message => message.id === answerId ? { ...message, error: ANTIGRAVITY_SIDE_UNSYNCHRONIZED } : message) };
@@ -304,7 +304,7 @@ export function createSideChatService(deps: SideChatDeps): SideChatService {
 				}
 				if (native && settledThread && result.outcome === "done") {
 					const current = deps.chatStore.getChat(chatId);
-					const unchanged = current && selectionStillCurrent(current, engine) && current.createdAt === record.createdAt && JSON.stringify(current.settings) === JSON.stringify(record.settings) && JSON.stringify(current.messages.slice(0, record.messages.length)) === JSON.stringify(record.messages) && !current.messages.slice(record.messages.length).some(message => message.role === "custom" && message.customType === "compaction");
+					const unchanged = current && selectionStillCurrent(current, engine) && current.createdAt === record.createdAt && current.settings?.model?.provider === record.settings?.model?.provider && current.settings?.model?.id === record.settings?.model?.id && JSON.stringify(current.messages.slice(0, record.messages.length)) === JSON.stringify(record.messages) && !current.messages.slice(record.messages.length).some(message => message.role === "custom" && message.customType === "compaction");
 					let published = false;
 					try {
 						const synchronized = unchanged ? commitLiveAcpSession(nativeKey, sideNativeMessages(settledThread.messages, engine)) : undefined;

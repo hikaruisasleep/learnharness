@@ -340,3 +340,36 @@ test("invalid annotated questions and practice poses are historical, not answer 
  assert.equal(rejected.status,409);
  assert.deepEqual(chatStore.getChat(chat.id),rawProblem);
 });
+
+test("changing thinkingLevel mid-turn or while a question is pending preserves native synchronization", { timeout: 20_000 }, async () => {
+ const chat = newSession();
+ try {
+   const accepted = await handleChatInput(chat.id, { type: "text", text: "Start" });
+   assert.equal(accepted.status, 200, await accepted.text());
+   const handle = runningTurn(chat.id);
+   assert(handle);
+   chatStore.saveSettings(chat.id, { model: { provider: "antigravity", id: "fixture-model" }, thinkingLevel: "high" });
+   const wire = await new Response(handle.subscribe()).text();
+   assert.doesNotMatch(wire, /native continuation is not synchronized/);
+   const posed = chatStore.getChat(chat.id)!;
+   assert(posed.antigravityResume);
+   const pending = danglingQuestionOf(posed.messages);
+   assert(pending);
+
+   chatStore.saveSettings(chat.id, { model: { provider: "antigravity", id: "fixture-model" }, thinkingLevel: "low" });
+   const afterSetting = chatStore.getChat(chat.id)!;
+   assert(afterSetting.antigravityResume);
+   assert(danglingQuestionOf(projectNativePoseMessages(afterSetting)));
+
+   const answered = await handleChatInput(chat.id, {
+     type: "answer", toolCallId: pending.toolCallId,
+     answer: { kind: "ask", questionText: "What next?", dontKnow: false, answers: [], text: "Continue", answeredAt: new Date().toISOString() },
+   });
+   assert.equal(answered.status, 200, await answered.text());
+   const nextHandle = runningTurn(chat.id);
+   assert(nextHandle);
+   const nextWire = await new Response(nextHandle.subscribe()).text();
+   assert.doesNotMatch(nextWire, /native continuation is not synchronized/);
+   assert(chatStore.getChat(chat.id)!.antigravityResume);
+ } finally { await closeLiveAcpSession(chat.id); }
+});
